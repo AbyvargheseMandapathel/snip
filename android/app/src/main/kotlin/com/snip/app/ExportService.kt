@@ -395,33 +395,76 @@ class GainFadeProcessor(
  * alignment all match the Flutter preview), shown only inside its time range.
  */
 @Suppress("UNCHECKED_CAST")
-class TimedTextOverlay(ctx: Context, private val t: Map<String, Any?>, outW: Int, outH: Int) : BitmapOverlay() {
+class TimedTextOverlay(private val ctx: Context, private val t: Map<String, Any?>, private val outW: Int, private val outH: Int) : BitmapOverlay() {
     private val startUs = (t["startMs"] as Number).toLong() * 1000L
-    private val endUs = startUs + (t["durMs"] as Number).toLong() * 1000L
-    private val bmp: Bitmap = render(ctx, outW, outH)
+    private val durMs = (t["durMs"] as Number).toLong()
+    private val endUs = startUs + durMs * 1000L
+    private val fullText = t["text"] as String
+    private val anim = (t["anim"] as? String) ?: "none"
+    private val px = (t["size"] as Number).toFloat() * outH
+    private val dx = (t["dx"] as Number).toFloat()
+    private val dy = (t["dy"] as Number).toFloat()
+    private val rot = (t["rotation"] as Number).toFloat()
     private val empty: Bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-    private val settings: OverlaySettings
+    private val hidden: OverlaySettings = StaticOverlaySettings.Builder().setScale(0f, 0f).build()
 
-    init {
-        val dx = (t["dx"] as Number).toFloat()
-        val dy = (t["dy"] as Number).toFloat()
-        val rot = (t["rotation"] as Number).toFloat()
-        settings = StaticOverlaySettings.Builder()
+    // Same easing curves as Flutter's Curves.easeOutBack / easeOutCubic.
+    private val easeBack = android.view.animation.PathInterpolator(0.175f, 0.885f, 0.32f, 1.275f)
+    private val easeCubic = android.view.animation.PathInterpolator(0.215f, 0.61f, 0.355f, 1.0f)
+
+    private var cachedN = -1
+    private var cachedBmp: Bitmap = empty
+    private val fullBmp: Bitmap by lazy { render(fullText) }
+
+    private fun localMs(us: Long) = (us - startUs) / 1000f
+    private fun k(us: Long) = (localMs(us) / 350f).coerceIn(0f, 1f)
+
+    /** Characters visible for the typewriter effect (matches the preview). */
+    private fun typedCount(us: Long): Int {
+        val span = max(300f, minOf(1500f, (durMs / 2).toFloat()))
+        return (fullText.length * (localMs(us) / span)).coerceIn(0f, fullText.length.toFloat()).toInt()
+    }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        if (presentationTimeUs !in startUs until endUs) return empty
+        if (anim != "typewriter") return fullBmp
+        val n = typedCount(presentationTimeUs)
+        if (n == 0) return empty
+        if (n != cachedN) {
+            cachedBmp = render(fullText.substring(0, n))
+            cachedN = n
+        }
+        return cachedBmp
+    }
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+        if (presentationTimeUs !in startUs until endUs) return hidden
+        val kk = k(presentationTimeUs)
+        var alpha = 1f
+        var scale = 1f
+        var slideNdc = 0f
+        when (anim) {
+            "fade" -> alpha = kk
+            "pop" -> {
+                scale = 0.5f + 0.5f * easeBack.getInterpolation(kk)
+                alpha = kk.coerceIn(0f, 1f)
+            }
+            "slide_up" -> {
+                alpha = kk
+                // preview slides up from px*1.5 below; NDC spans 2 units over the frame height
+                slideNdc = (1f - easeCubic.getInterpolation(kk)) * px * 1.5f * 2f / outH
+            }
+        }
+        return StaticOverlaySettings.Builder()
             .setOverlayFrameAnchor(dx, -dy)
-            .setBackgroundFrameAnchor(dx, -dy)
+            .setBackgroundFrameAnchor(dx, -dy - slideNdc)
             .setRotationDegrees(-rot)
+            .setScale(scale, scale)
+            .setAlphaScale(alpha)
             .build()
     }
 
-    override fun getBitmap(presentationTimeUs: Long): Bitmap =
-        if (presentationTimeUs in startUs until endUs) bmp else empty
-
-    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-        if (presentationTimeUs in startUs until endUs) settings else StaticOverlaySettings.Builder().setScale(0f, 0f).build()
-
-    private fun render(ctx: Context, outW: Int, outH: Int): Bitmap {
-        val text = t["text"] as String
-        val px = (t["size"] as Number).toFloat() * outH
+    private fun render(text: String): Bitmap {
         val tf = try {
             Typeface.createFromAsset(ctx.assets, "flutter_assets/assets/fonts/" + (t["font"] as String))
         } catch (_: Throwable) {

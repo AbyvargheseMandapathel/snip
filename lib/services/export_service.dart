@@ -127,6 +127,7 @@ class ExportService {
             'dy': x.dy,
             'rotation': x.rotation,
             'align': x.align,
+            'anim': x.anim,
           },
       ],
     };

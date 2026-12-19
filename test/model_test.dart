@@ -166,4 +166,14 @@ void main() {
     final audio = (ExportService.buildSpec(p, ExportOptions())['audio'] as List).cast<Map>();
     expect(audio.firstWhere((a) => a['lane'] == 2).containsKey('duck'), isFalse);
   });
+
+  test('text animation presets are sent to the exporter', () {
+    final p = Project(id: 'p', name: 'n', createdAt: 0, updatedAt: 0, main: [clip('a')]);
+    for (final a in ['none', 'fade', 'pop', 'slide_up', 'typewriter']) {
+      p.texts.add(TextItem(id: a, text: 'x', startMs: 0, durMs: 1000, anim: a));
+    }
+    final spec = ExportService.buildSpec(p, ExportOptions());
+    final anims = [for (final t in spec['texts'] as List) (t as Map)['anim']];
+    expect(anims, ['none', 'fade', 'pop', 'slide_up', 'typewriter']);
+  });
 }
